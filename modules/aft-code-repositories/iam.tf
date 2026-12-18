@@ -57,6 +57,7 @@ resource "aws_iam_role_policy" "account_provisioning_customizations_codebuild_po
     data_aws_caller_identity_current_account_id              = data.aws_caller_identity.current.account_id
     data_aws_kms_alias_aft_key_target_key_arn                = var.aft_kms_key_arn
     data_aws_dynamo_account_request_table                    = var.account_request_table_name
+    aft_framework_repo_codecommit_arn                        = var.aft_framework_repo_codecommit_arn
   })
 }
 
@@ -91,6 +92,7 @@ resource "aws_iam_role_policy" "account_request_codebuild_policy" {
     data_aws_caller_identity_current_account_id              = data.aws_caller_identity.current.account_id
     data_aws_kms_alias_aft_key_target_key_arn                = var.aft_kms_key_arn
     data_aws_dynamo_account_request_table                    = var.account_request_table_name
+    aft_framework_repo_codecommit_arn                        = var.aft_framework_repo_codecommit_arn
   })
 }
 
@@ -109,8 +111,13 @@ resource "aws_iam_role_policy" "terraform_oss_backend_account_request_codebuild_
   })
 }
 
+# The CodeBuild projects wait for this. With a VPC, CreateProject checks that the role policies allow the EC2 describe calls.
 resource "time_sleep" "iam_eventual_consistency" {
-  depends_on      = [aws_iam_role.account_request_codebuild_role]
+  depends_on = [
+    aws_iam_role.account_request_codebuild_role,
+    aws_iam_role_policy.account_request_codebuild_policy,
+    aws_iam_role_policy.account_provisioning_customizations_codebuild_policy,
+  ]
   create_duration = "60s"
 }
 

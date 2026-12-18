@@ -83,6 +83,13 @@ resource "aws_ssm_parameter" "vended_account_default_vpcs_enabled" {
   value = var.aft_feature_delete_vended_account_default_vpcs_enabled ? "true" : "false"
 }
 
+resource "aws_ssm_parameter" "vended_account_network" {
+  count = var.account_vending_method == "organizations" ? 1 : 0
+  name  = "/aft/config/vended-account-network"
+  type  = "String"
+  value = jsonencode(var.aft_vended_account_network)
+}
+
 resource "aws_ssm_parameter" "aft_sns_topic_arn" {
   name  = "/aft/account/aft-management/sns/topic-arn"
   type  = "String"
@@ -213,6 +220,29 @@ resource "aws_ssm_parameter" "tf_distribution" {
   name  = "/aft/config/terraform/distribution"
   type  = "String"
   value = var.tf_distribution
+}
+
+resource "aws_ssm_parameter" "terraform_checksum_algorithm" {
+  name  = "/aft/config/terraform/checksum-algorithm"
+  type  = "String"
+  value = var.terraform_checksum_algorithm == "" ? "none" : var.terraform_checksum_algorithm
+
+  lifecycle {
+    precondition {
+      condition     = (var.terraform_checksum_algorithm == "") == (var.terraform_checksum == "")
+      error_message = "Set both terraform_checksum_algorithm and terraform_checksum, or neither."
+    }
+    precondition {
+      condition     = var.terraform_checksum_algorithm == "" || var.terraform_checksum == "" || length(var.terraform_checksum) == lookup({ sha256 = 64, sha512 = 128 }, var.terraform_checksum_algorithm, 0)
+      error_message = "terraform_checksum must be 64 hex characters for sha256 or 128 for sha512."
+    }
+  }
+}
+
+resource "aws_ssm_parameter" "terraform_checksum" {
+  name  = "/aft/config/terraform/checksum"
+  type  = "String"
+  value = var.terraform_checksum == "" ? "none" : var.terraform_checksum
 }
 
 resource "aws_ssm_parameter" "terraform_api_endpoint" {

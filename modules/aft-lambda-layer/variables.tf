@@ -87,3 +87,9 @@ variable "aft_enable_vpc" {
 variable "codebuild_compute_type" {
   type = string
 }
+
+variable "aft_framework_repo_codecommit_arn" {
+  description = "ARN of the CodeCommit repository in aft_framework_repo_url, or an empty string when the framework repo isn't in CodeCommit."
+  type        = string
+  default     = ""
+}

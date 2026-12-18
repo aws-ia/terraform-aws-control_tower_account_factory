@@ -29,6 +29,10 @@ resource "aws_cloudwatch_log_group" "codebuild_trigger_loggroup" {
 }
 
 data "aws_lambda_invocation" "trigger_codebuild_job" {
+  depends_on = [
+    aws_iam_role_policy.codebuild_trigger_policy,
+    time_sleep.wait_for_codebuild_trigger_policy_propagation,
+  ]
   function_name = aws_lambda_function.codebuild_trigger.function_name
 
   input = <<JSON

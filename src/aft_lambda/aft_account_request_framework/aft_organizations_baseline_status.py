@@ -4,7 +4,8 @@
 """Read the Control Tower enrollment of a created-and-moved account.
 
 The state machine calls this in a Wait loop after MoveAccount. It moves on to
-governance validation when ``is_complete`` (the baseline is enrolled) and
+governance validation when ``is_complete`` (the baseline is enrolled, or, in a
+controls-only OU, there is no baseline to wait for) and
 ``controls_settled`` (the OU's controls are on the account), or when
 ``controls_wait_expired``, and fails on ``is_failed``. The previous poll's
 result, ``event["baseline"]``, carries the time the baseline was first seen
@@ -46,7 +47,9 @@ def lambda_handler(event: Dict[str, Any], context: LambdaContext) -> Dict[str, A
     auth = AuthClient()
     try:
         move = event.get("move", {})
-        missing = [key for key in MOVE_KEYS if not move.get(key)]
+        missing = [
+            key for key in MOVE_KEYS if move.get(key) is None or move.get(key) == ""
+        ]
         if missing:
             raise ValueError(f"event['move'] is missing {missing}")
         ct_management_session = auth.get_ct_management_session(

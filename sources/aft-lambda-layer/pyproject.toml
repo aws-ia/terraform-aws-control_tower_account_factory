@@ -38,6 +38,7 @@ dev = [
     "pytest ~= 9.0.3",
     "pytest-cov ~= 6.2.0",
     "pytest-subtests ~= 0.14.2",
+    "pyyaml ~= 6.0",
     "black ~= 26.10.1",
     "isort ~= 6.0.1",
     "pre-commit ~= 4.2.0",
@@ -48,5 +49,5 @@ dev = [
     "pygments >= 2.20.0",
     "click >= 8.3.3",
     "virtualenv >= 21.14.13",
-    "filelock >= 4.2.1",
+    "filelock >= 4.3.0",
 ]

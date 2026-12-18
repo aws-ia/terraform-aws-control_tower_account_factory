@@ -42,6 +42,27 @@ GOVERNANCE_VALIDATION_NEXT_STEP = (
     "this Step Function, and the validation, again."
 )
 
+# Raised by the ConfigureNetwork step for a VPC stack that failed.
+NETWORK_CONFIGURATION_ERROR = "NetworkConfigurationError"
+NETWORK_CONFIGURATION_NEXT_STEP = (
+    "The account exists and is enrolled, but its VPC is incomplete, and AFT "
+    "does not create the VPC again for an existing account. Fix the cause and "
+    "delete the stack aft-vended-account-vpc in each Region listed in the "
+    "cause. Create the VPC yourself, for example in the account's "
+    "customizations, then re-submit the account request, so AFT runs the "
+    "account's provisioning framework and customizations."
+)
+
+# The default next step when the request has no account: an edit of the
+# request is routed as an UPDATE, which needs an existing account.
+NOT_CREATED_NEXT_STEP = (
+    "After fixing the cause, re-submit the account request. If the account "
+    "was not created, editing the request doesn't retry it: AFT handles the "
+    "edit as an update of an existing account, which fails. Remove the "
+    "request from the account request repository, wait for the "
+    "ct-aft-account-request pipeline to finish, then add the request back."
+)
+
 
 def _error_message(cause: Any) -> str:
     """The message of a Catch result's Cause: a Lambda error's Cause is a JSON
@@ -76,7 +97,8 @@ def describe_provisioning_failure(
     ``state["error"]`` is a Catch result (``Error`` and ``Cause``). Without it,
     a failed CreateAccount request (``state["create_status"]``), a failed
     baseline (``state["baseline"]["is_failed"]``) or ``timed_out`` explains
-    the failure.
+    the failure. The cause of a failed baseline names each Control Tower
+    operation in ``state["baseline"]["failed_baseline_operations"]``.
     """
     error = state.get("error") or {}
     create_status = state.get("create_status") or {}
@@ -87,6 +109,8 @@ def describe_provisioning_failure(
         cause = _error_message(error.get("Cause"))
         if error_name == GOVERNANCE_VALIDATION_ERROR:
             next_step = GOVERNANCE_VALIDATION_NEXT_STEP
+        elif error_name == NETWORK_CONFIGURATION_ERROR:
+            next_step = NETWORK_CONFIGURATION_NEXT_STEP
     elif create_status.get("State") == "FAILED":
         error_name = "CreateAccountFailed"
         cause = (
@@ -95,14 +119,38 @@ def describe_provisioning_failure(
         )
     elif baseline.get("enrollment_not_started"):
         error_name = "BaselineEnrollmentNotStarted"
-        cause = (
-            "The account is already in its managed OU, so it was not moved, and "
-            "Control Tower is not enrolling it: baseline operation status "
-            f"{baseline.get('operation_status')}, inheritance drift status "
-            f"{baseline.get('inheritance_drift_status')}. Re-register the OU or "
-            "reset the account's baseline in Control Tower, then re-submit the "
-            "request."
-        )
+        if (state.get("move") or {}).get("moved"):
+            minutes = max(1, int(baseline.get("enrollment_wait_seconds") or 0) // 60)
+            cause = (
+                "Control Tower hasn't started enrolling the account in its "
+                "managed OU: AFT moved it there, and for "
+                f"{minutes} minutes the account had no baseline from the OU "
+                "while no Control Tower baseline operation was in progress in "
+                "the organization. AFT checked the landing zone and the OU's "
+                "AWSControlTowerBaseline version before the move. The account "
+                "stays in the OU without the OU's baseline. If the landing "
+                "zone's home Region is an opt-in Region, Control Tower doesn't "
+                "receive the move of an account that hasn't enabled it: enable "
+                "the home Region for the account, then re-register the OU or "
+                "move the account out of the OU and back in, then re-submit "
+                "the request."
+            )
+        else:
+            operation_status = baseline.get("operation_status")
+            drift_status = baseline.get("inheritance_drift_status")
+            if operation_status or drift_status:
+                status = (
+                    f"baseline operation status {operation_status}, "
+                    f"inheritance drift status {drift_status}"
+                )
+            else:
+                status = "the account has no baseline from the OU"
+            cause = (
+                "The account is already in its managed OU, so it was not moved, and "
+                f"Control Tower is not enrolling it: {status}. Re-register the OU or "
+                "reset the account's baseline in Control Tower, then re-submit the "
+                "request."
+            )
     elif baseline.get("failed_controls"):
         error_name = "ControlDeploymentFailed"
         cause = (
@@ -111,10 +159,19 @@ def describe_provisioning_failure(
         )
     elif baseline.get("is_failed"):
         error_name = "BaselineEnrollmentFailed"
-        cause = (
-            "Control Tower failed to enroll the account in its managed OU: "
-            f"baseline operation status {baseline.get('operation_status')}, "
-            f"inheritance drift status {baseline.get('inheritance_drift_status')}"
+        cause = ". ".join(
+            [
+                "Control Tower failed to enroll the account in its managed OU: "
+                f"baseline operation status {baseline.get('operation_status')}, "
+                "inheritance drift status "
+                f"{baseline.get('inheritance_drift_status')}"
+            ]
+            + [
+                f"Control Tower operation {operation.get('operation_identifier')} "
+                f"({operation.get('operation_type')}) failed: "
+                f"{operation.get('status_message') or 'no status message'}"
+                for operation in baseline.get("failed_baseline_operations") or []
+            ]
         )
     elif timed_out:
         error_name = "States.Timeout"
@@ -185,7 +242,13 @@ def add_existing_account(
             "The account exists, but the execution timed out before Control "
             "Tower finished enrolling it. Re-submitting the account request "
             "handles it as an existing account: it creates no new account and "
-            "waits for the enrollment."
+            "waits for the enrollment. If Control Tower never started "
+            "enrolling the account, check its OU in the Control Tower console: "
+            "an OU that shows Update required has an AWSControlTowerBaseline "
+            "version that isn't compatible with the landing zone version, and "
+            "Control Tower can't enroll accounts in it. Update the OU's "
+            "baseline first, by re-registering the OU or calling "
+            "UpdateEnabledBaseline, then re-submit the request."
         ),
     }
 
@@ -196,6 +259,14 @@ def _account_id_line(failure: Mapping[str, Any]) -> str:
     if failure.get("account_id_unknown"):
         return "unknown (the account lookup failed)"
     return "not created or not found"
+
+
+def _next_step(failure: Mapping[str, Any]) -> str:
+    if failure.get("next_step"):
+        return str(failure["next_step"])
+    if not failure.get("account_id") and not failure.get("account_id_unknown"):
+        return NOT_CREATED_NEXT_STEP
+    return "After fixing the cause, re-submit the account request to retry it."
 
 
 def failure_message(failure: Mapping[str, Any]) -> str:
@@ -216,8 +287,7 @@ def failure_message(failure: Mapping[str, Any]) -> str:
         f"Cause: {failure['cause']}",
         "",
         "The request is no longer queued.",
-        failure.get("next_step")
-        or "After fixing the cause, re-submit the account request to retry it.",
+        _next_step(failure),
     ]
     return "\n".join(lines)
 

@@ -66,6 +66,33 @@ resource "random_string" "aft_plan_output_suffix" {
   special = false
 }
 
+# The aft-create-pipeline build reads this object by version ID and checks its
+# SHA-256 against terraform_create_pipeline_lock_file before using it.
+resource "aws_s3_object" "aft_create_pipeline_lock_file" {
+  count   = var.terraform_create_pipeline_lock_file == "" ? 0 : 1
+  bucket  = aws_s3_bucket.aft_codepipeline_customizations_bucket.id
+  key     = "aft-config/terraform/aft-create-pipeline.terraform.lock.hcl"
+  content = var.terraform_create_pipeline_lock_file
+
+  depends_on = [
+    aws_s3_bucket_versioning.aft-codepipeline-customizations-bucket-versioning,
+    aws_s3_bucket_server_side_encryption_configuration.aft-codepipeline-customizations-bucket-encryption,
+  ]
+}
+
+# Keeps the version ID that this configuration uploaded, so a later write to the
+# key outside Terraform doesn't change the version the build reads.
+resource "terraform_data" "aft_create_pipeline_lock_file_version" {
+  count            = var.terraform_create_pipeline_lock_file == "" ? 0 : 1
+  input            = aws_s3_object.aft_create_pipeline_lock_file[0].version_id
+  triggers_replace = sha256(var.terraform_create_pipeline_lock_file)
+
+  lifecycle {
+    ignore_changes       = [input]
+    replace_triggered_by = [aws_s3_object.aft_create_pipeline_lock_file[0]]
+  }
+}
+
 #tfsec:ignore:aws-s3-enable-bucket-logging
 resource "aws_s3_bucket" "aft_plan_output" {
   bucket = "aft-plan-output-${data.aws_caller_identity.current.account_id}-${random_string.aft_plan_output_suffix.result}"

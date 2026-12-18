@@ -33,6 +33,22 @@ variable "aft_tf_version_ssm_path" {
   type = string
 }
 
+variable "aft_tf_checksum_algorithm_ssm_path" {
+  type = string
+}
+
+variable "aft_tf_checksum_ssm_path" {
+  type = string
+}
+
+variable "terraform_lockfile_enforcement" {
+  type = bool
+}
+
+variable "terraform_create_pipeline_lock_file" {
+  type = string
+}
+
 variable "aft_tf_aws_customizations_module_url_ssm_path" {
   type = string
 }
@@ -147,4 +163,10 @@ variable "customizations_audit_table_arn" {
 
 variable "aft_plan_output_retention_days" {
   type = number
+}
+
+variable "aft_framework_repo_codecommit_arn" {
+  description = "ARN of the CodeCommit repository in aft_framework_repo_url, or an empty string when the framework repo isn't in CodeCommit."
+  type        = string
+  default     = ""
 }

@@ -126,6 +126,14 @@ variable "tf_distribution" {
   type = string
 }
 
+variable "terraform_checksum_algorithm" {
+  type = string
+}
+
+variable "terraform_checksum" {
+  type = string
+}
+
 variable "terraform_api_endpoint" {
   type = string
 }
@@ -303,6 +311,12 @@ variable "aft_feature_delete_vended_account_default_vpcs_enabled" {
   description = "Organizations vending method only. When true, the default VPCs of each account AFT creates are deleted in the governed Regions. Written to SSM /aft/config/feature/delete-vended-account-default-vpcs-enabled."
   type        = bool
   default     = false
+}
+
+variable "aft_vended_account_network" {
+  description = "Organizations vending method only. VPC AFT creates in accounts it creates, or null. Written to SSM /aft/config/vended-account-network as JSON."
+  type        = any
+  default     = null
 }
 
 variable "aft_codepipeline_customizations_bucket_id" {

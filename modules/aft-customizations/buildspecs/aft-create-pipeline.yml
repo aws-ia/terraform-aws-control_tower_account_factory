@@ -16,6 +16,8 @@ phases:
       - TF_KMS_KEY_ID=$(aws ssm get-parameter --name $SSM_TF_KMS_KEY_ID --query "Parameter.Value" --output text)
       - TF_DDB_TABLE=$(aws ssm get-parameter --name $SSM_TF_DDB_TABLE --query "Parameter.Value" --output text)
       - TF_VERSION=$(aws ssm get-parameter --name $SSM_TF_VERSION --query "Parameter.Value" --output text)
+      - TF_CHECKSUM_ALGORITHM=$(aws ssm get-parameter --name $SSM_TF_CHECKSUM_ALGORITHM --query "Parameter.Value" --output text)
+      - TF_CHECKSUM=$(aws ssm get-parameter --name $SSM_TF_CHECKSUM --query "Parameter.Value" --output text)
 
 
       # Configure Development SSH Key
@@ -49,6 +51,10 @@ phases:
       - cd /tmp
       - echo "Installing Terraform"
       - curl -q -o terraform_${TF_VERSION}_linux_amd64.zip https://releases.hashicorp.com/terraform/${TF_VERSION}/terraform_${TF_VERSION}_linux_amd64.zip
+      - |
+        if [ "$TF_CHECKSUM_ALGORITHM" != "none" ]; then
+          echo "$TF_CHECKSUM  terraform_${TF_VERSION}_linux_amd64.zip" | "${TF_CHECKSUM_ALGORITHM}sum" -c - || { echo "ERROR: terraform_${TF_VERSION}_linux_amd64.zip does not match terraform_checksum (${TF_CHECKSUM_ALGORITHM}). Not installing Terraform."; exit 1; }
+        fi
       - unzip -q -o terraform_${TF_VERSION}_linux_amd64.zip && mv terraform /usr/bin
       - terraform --version
 
@@ -76,6 +82,19 @@ phases:
   build:
     on-failure: ABORT
     commands:
+      - |
+        TF_INIT_LOCKFILE_ARG=""
+        if [ "$TF_LOCK_FILE_S3_VERSION_ID" != "none" ]; then
+          aws s3api get-object --bucket "$TF_LOCK_FILE_S3_BUCKET" --key "$TF_LOCK_FILE_S3_KEY" --version-id "$TF_LOCK_FILE_S3_VERSION_ID" .terraform.lock.hcl > /dev/null || { echo "ERROR: Could not read version $TF_LOCK_FILE_S3_VERSION_ID of s3://$TF_LOCK_FILE_S3_BUCKET/$TF_LOCK_FILE_S3_KEY (terraform_create_pipeline_lock_file)."; exit 1; }
+          echo "$TF_LOCK_FILE_SHA256  .terraform.lock.hcl" | sha256sum -c - || { echo "ERROR: s3://$TF_LOCK_FILE_S3_BUCKET/$TF_LOCK_FILE_S3_KEY version $TF_LOCK_FILE_S3_VERSION_ID does not match terraform_create_pipeline_lock_file."; exit 1; }
+          TF_INIT_LOCKFILE_ARG="-lockfile=readonly"
+        fi
       - export AWS_PROFILE=aft-management-admin
-      - terraform init -no-color
+      - |
+        terraform init -no-color $TF_INIT_LOCKFILE_ARG 2>&1 | tee /tmp/terraform-init.log
+        [ "${PIPESTATUS[0]}" = 0 ] || exit 1
+        if [ -n "$TF_INIT_LOCKFILE_ARG" ] && grep -q "Provider lock file not updated" /tmp/terraform-init.log; then
+          echo "ERROR: terraform_create_pipeline_lock_file is missing provider checksums for this platform. Create it with terraform providers lock -platform=linux_amd64."
+          exit 1
+        fi
       - terraform apply -var="account_id=$VENDED_ACCOUNT_ID" -no-color --auto-approve

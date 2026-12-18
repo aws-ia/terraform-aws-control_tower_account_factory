@@ -30,6 +30,12 @@ variable "aft_organizations_provisioning_timeout_seconds" {
   default     = 7200
 }
 
+variable "aft_vended_account_network_enabled" {
+  description = "Whether AFT creates a VPC in accounts it creates (aft_vended_account_network is set)."
+  type        = bool
+  default     = false
+}
+
 variable "aft_account_provisioning_framework_sfn_name" {
   type = string
 }

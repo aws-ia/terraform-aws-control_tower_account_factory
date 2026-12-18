@@ -74,6 +74,11 @@ class AFTMetrics:
             aft_common.constants.SSM_PARAM_ACCOUNT_TERRAFORM_VERSION,
         )
 
+        config["terraform_distribution"] = get_ssm_parameter_value(
+            aft_management_session,
+            aft_common.constants.SSM_PARAM_ACCOUNT_TERRAFORM_DISTRIBUTION,
+        )
+
         config["region"] = utils.get_session_info(aft_management_session)["region"]
 
         config["ct_management_account_id"] = get_ssm_parameter_value(

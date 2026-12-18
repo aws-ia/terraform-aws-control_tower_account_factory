@@ -40,11 +40,10 @@ resource "aws_cloudwatch_event_rule" "aft_controltower_event_trigger" {
   name           = "aft-controltower-event-logger"
   description    = "Send CT Events to Lambda"
   event_bus_name = aws_cloudwatch_event_bus.aft_from_ct_management.name
-  event_pattern  = <<EOF
-{
-  "account": ["${data.aws_caller_identity.ct-management.account_id}"]
-}
-EOF
+  event_pattern = jsonencode({
+    source  = ["aws.controltower"]
+    account = [data.aws_caller_identity.ct-management.account_id]
+  })
 }
 
 resource "aws_cloudwatch_event_target" "aft_controltower_event_logger" {
@@ -53,7 +52,7 @@ resource "aws_cloudwatch_event_target" "aft_controltower_event_logger" {
   event_bus_name = aws_cloudwatch_event_bus.aft_from_ct_management.name
 }
 
-######### AFT invoke AFT Account Provisioning Framework ######### 
+######### AFT invoke AFT Account Provisioning Framework #########
 
 resource "aws_cloudwatch_event_target" "aft_invoke_aft_account_provisioning_framework" {
   rule           = aws_cloudwatch_event_rule.aft_controltower_event_trigger.name

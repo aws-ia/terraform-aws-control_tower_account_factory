@@ -3,7 +3,7 @@
 #
 """CreateAccount step of the aft-organizations-account-provisioning SFN.
 
-Checks the managed OU, then submits the asynchronous Organizations
+Checks the managed OU and the network configuration, then submits the asynchronous Organizations
 CreateAccount (or picks up the request this execution already submitted) and
 returns the request Id for the state machine to poll.
 """
@@ -14,10 +14,21 @@ from typing import TYPE_CHECKING, Any, Dict
 
 from aft_common.account_provisioning_framework import ProvisionRoles
 from aft_common.auth import AuthClient
+from aft_common.constants import SSM_PARAM_VENDED_ACCOUNT_NETWORK
 from aft_common.control_tower import ControlTowerFacade
 from aft_common.logger import configure_aft_logger
+from aft_common.network_configuration import (
+    NetworkConfigurationError,
+    check_network_config,
+    parse_network_config,
+)
 from aft_common.organizations import OrganizationsAgent
-from aft_common.organizations_provisioning import start_create_account
+from aft_common.organizations_provisioning import (
+    InvalidAccountRequestError,
+    start_create_account,
+)
+from aft_common.ssm import get_ssm_parameter_value
+from boto3.session import Session
 
 if TYPE_CHECKING:
     from aws_lambda_powertools.utilities.typing import LambdaContext
@@ -26,6 +37,24 @@ else:
 
 configure_aft_logger()
 logger = logging.getLogger("aft")
+
+
+def check_network_before_create(
+    aft_management_session: Session, ct_facade: ControlTowerFacade
+) -> None:
+    """Fail the request before any account exists when the VPC that
+    ConfigureNetwork would create can't be created."""
+    config = parse_network_config(
+        get_ssm_parameter_value(
+            aft_management_session, SSM_PARAM_VENDED_ACCOUNT_NETWORK
+        )
+    )
+    if config is None:
+        return
+    try:
+        check_network_config(config, ct_facade.get_governed_regions())
+    except NetworkConfigurationError as error:
+        raise InvalidAccountRequestError(str(error)) from error
 
 
 def lambda_handler(event: Dict[str, Any], context: LambdaContext) -> Dict[str, Any]:
@@ -45,6 +74,7 @@ def lambda_handler(event: Dict[str, Any], context: LambdaContext) -> Dict[str, A
         )
         orgs_agent = OrganizationsAgent(ct_management_session)
         ct_facade = ControlTowerFacade(ct_management_session=ct_management_session)
+        check_network_before_create(auth.get_aft_management_session(), ct_facade)
         return start_create_account(
             orgs_agent=orgs_agent, ct_facade=ct_facade, request=event
         )

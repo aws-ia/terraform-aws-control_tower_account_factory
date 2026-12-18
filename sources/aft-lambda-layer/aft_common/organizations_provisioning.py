@@ -5,22 +5,39 @@
 
 The state machine's Lambda handlers call these functions. The Organizations
 vending method creates accounts with the Organizations API and relies on
-Control Tower auto-enrollment to baseline them, so no Service Catalog
-provisioned product is involved.
+Control Tower auto-enrollment to baseline them or, in a controls-only OU, to
+apply the OU's controls to them, so no Service Catalog provisioned product is
+involved.
 """
 
 import json
 import logging
 import math
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 from aft_common.aft_utils import sanitize_input_for_logging
+from aft_common.auth import AuthClient
 from aft_common.constants import (
     ORGANIZATIONS_LIFECYCLE_EVENT_DETAIL_TYPE,
     ORGANIZATIONS_LIFECYCLE_EVENT_SOURCE,
 )
-from aft_common.control_tower import ControlTowerFacade, EnabledControlStatus
+from aft_common.control_tower import (
+    AccountBaselineStatus,
+    ControlTowerFacade,
+    EnabledControlStatus,
+    required_ct_baseline_version,
+)
 from aft_common.feature_options import (
     delete_acls,
     delete_internet_gateways,
@@ -38,6 +55,7 @@ from aft_common.organizations import OrganizationsAgent
 from boto3.session import Session
 from botocore.config import Config
 from botocore.exceptions import (
+    BotoCoreError,
     ClientError,
     ConnectTimeoutError,
     EndpointConnectionError,
@@ -70,32 +88,55 @@ class InvalidAccountRequestError(Exception):
     the request has to be corrected."""
 
 
+def is_security_ou(
+    ct_facade: ControlTowerFacade, orgs_agent: OrganizationsAgent, ou_id: str
+) -> bool:
+    """True when ``ou_id`` is the parent OU of an account the landing zone's
+    service integrations use, such as the log archive and audit accounts."""
+    return any(
+        orgs_agent.get_parents_from_account_id(account_id)[0]["Id"] == ou_id
+        for account_id in ct_facade.get_service_integration_account_ids()
+    )
+
+
 def enabled_baseline_arns_for_vending(
-    ct_facade: ControlTowerFacade, ou_arn: str, ou_label: str
+    ct_facade: ControlTowerFacade,
+    orgs_agent: OrganizationsAgent,
+    ou_arn: str,
+    ou_label: str,
 ) -> List[str]:
     """Return the ARNs of the baselines enabled on the OU ``ou_arn``, after
     checking that AFT can vend accounts into it.
 
+    For a controls-only OU (enabled controls without an enabled baseline),
+    returns an empty list.
+
     Raises InvalidAccountRequestError for an OU that:
 
-    * has no enabled baseline: it is not registered with Control Tower, or it
-      is a controls-only OU (enabled controls without a baseline), which this
-      vending method does not support;
+    * has no enabled baseline and no enabled control: it is not registered
+      with Control Tower;
+    * has enabled controls without an enabled baseline and is the landing
+      zone's Security OU (see :func:`is_security_ou`);
     * has BackupBaseline without AWSControlTowerBaseline, like the Security OU.
 
     ``ou_label`` names the OU in the error.
     """
     enabled = ct_facade.get_ou_enabled_baselines(ou_arn)
     if not enabled:
-        if ct_facade.get_ou_enabled_controls(ou_arn):
+        if not ct_facade.get_ou_enabled_controls(ou_arn):
             raise InvalidAccountRequestError(
-                f"Organizational unit {ou_label} is a controls-only OU (enabled "
-                "controls without an enabled baseline); controls-only OUs aren't "
-                "supported by the organizations vending method"
+                f"Organizational unit {ou_label} is not registered with Control Tower"
             )
-        raise InvalidAccountRequestError(
-            f"Organizational unit {ou_label} is not registered with Control Tower"
-        )
+        if is_security_ou(ct_facade, orgs_agent, ou_arn.rsplit("/", 1)[1]):
+            raise InvalidAccountRequestError(
+                f"Organizational unit {ou_label} is the landing zone's "
+                "Security OU, which holds the accounts of the landing zone's "
+                "service integrations, such as the log archive and audit "
+                "accounts. Control Tower doesn't baseline other accounts in "
+                "it, so the organizations vending method doesn't vend "
+                "accounts into it. Choose another managed OU."
+            )
+        return []
     names = set(enabled.values())
     if (
         ControlTowerFacade.BACKUP_BASELINE_NAME in names
@@ -103,10 +144,97 @@ def enabled_baseline_arns_for_vending(
     ):
         raise InvalidAccountRequestError(
             f"Organizational unit {ou_label} has BackupBaseline without "
-            "AWSControlTowerBaseline, like the Security OU; the organizations "
-            "vending method needs AWSControlTowerBaseline on the OU"
+            "AWSControlTowerBaseline, like the Security OU, so Control Tower "
+            "doesn't enroll accounts moved into it. Choose another managed OU."
         )
     return list(enabled)
+
+
+def control_tower_execution_role_available(
+    auth: AuthClient, ct_management_session: Session, account_id: str
+) -> bool:
+    """True when AFT can assume the account's AWSControlTowerExecution role
+    from the Control Tower management account."""
+    try:
+        auth.get_target_account_session(
+            account_id=account_id,
+            hub_session=ct_management_session,
+            role_name=AuthClient.CONTROL_TOWER_EXECUTION_ROLE_NAME,
+        )
+    except ClientError as error:
+        if error.response["Error"]["Code"] != "AccessDenied":
+            raise
+        logger.warning(
+            f"Cannot assume {AuthClient.CONTROL_TOWER_EXECUTION_ROLE_NAME} in "
+            f"account {sanitize_input_for_logging(account_id)}: "
+            f"{sanitize_input_for_logging(error)}"
+        )
+        return False
+    return True
+
+
+def check_existing_account_for_controls_only_ou(
+    ct_facade: ControlTowerFacade,
+    account_arn: str,
+    ou_label: str,
+    execution_role_available: Optional[Callable[[str], bool]],
+) -> None:
+    """Raise InvalidAccountRequestError unless the existing account
+    ``account_arn`` can go into a controls-only OU: it has no enabled baseline,
+    and ``execution_role_available(account_id)`` is True.
+
+    ``ou_label`` names the OU in the error.
+    """
+    account_id = account_arn.rsplit("/", 1)[1]
+    if ct_facade.account_has_enabled_baseline(account_arn):
+        raise InvalidAccountRequestError(
+            f"Organizational unit {ou_label} is a controls-only OU, and account "
+            f"{account_id} has an enabled baseline. AFT doesn't move or update "
+            "accounts with an enabled baseline in a controls-only OU."
+        )
+    if execution_role_available is None or not execution_role_available(account_id):
+        raise InvalidAccountRequestError(
+            f"Organizational unit {ou_label} is a controls-only OU, and AFT can't "
+            f"assume the AWSControlTowerExecution role in account {account_id}. "
+            "Create the role, trusted by the management account, then "
+            "re-submit the account request."
+        )
+
+
+def check_ou_baseline_version(
+    ct_facade: ControlTowerFacade,
+    ou_arn: str,
+    ou_label: str,
+    landing_zone_version: Optional[str],
+) -> None:
+    """Raise InvalidAccountRequestError when the AWSControlTowerBaseline
+    version of the OU ``ou_arn`` isn't compatible with landing zone version
+    ``landing_zone_version``, so Control Tower can't enroll accounts moved
+    into the OU. The error names the version to update the OU's baseline to
+    (see :func:`required_ct_baseline_version`).
+
+    Does nothing without a landing zone version, for an OU without
+    AWSControlTowerBaseline (such as a controls-only OU), or for versions
+    CT_BASELINE_LANDING_ZONE_VERSIONS doesn't cover.
+
+    ``ou_label`` names the OU in the error.
+    """
+    if not landing_zone_version:
+        return
+    baseline_version = ct_facade.get_ou_ct_baseline_version(ou_arn)
+    required_version = required_ct_baseline_version(
+        baseline_version, landing_zone_version
+    )
+    if required_version is None:
+        return
+    raise InvalidAccountRequestError(
+        f"Organizational unit {ou_label} has AWSControlTowerBaseline version "
+        f"{baseline_version}, which isn't compatible with landing zone version "
+        f"{landing_zone_version}, so Control Tower can't enroll accounts moved "
+        f"into it. Update the OU's baseline to version {required_version} "
+        "first, by re-registering the OU in the Control Tower console or "
+        "calling UpdateEnabledBaseline, then re-submit the account request."
+    )
 
 
 def resolve_enrollment_targets(
@@ -114,24 +242,35 @@ def resolve_enrollment_targets(
     orgs_agent: OrganizationsAgent,
     account_id: str,
     destination_ou_id: str,
+    new_account: bool = False,
+    execution_role_available: Optional[Callable[[str], bool]] = None,
 ) -> Dict[str, Any]:
     """Resolve the identifiers the baseline poll reads, none of which change
     during an execution: the account and destination OU ARNs, and the ARNs of
     every baseline enabled on the destination OU (AWSControlTowerBaseline and,
-    for example, BackupBaseline).
+    for example, BackupBaseline). ``controls_only`` is True when the OU has
+    no enabled baseline.
 
     Raises InvalidAccountRequestError when AFT can't vend into the destination
-    OU (see :func:`enabled_baseline_arns_for_vending`).
+    OU (see :func:`enabled_baseline_arns_for_vending`), or when the OU is a
+    controls-only OU and the existing account can't go into it (see
+    :func:`check_existing_account_for_controls_only_ou`).
     """
     organization = orgs_agent.orgs_client.describe_organization()["Organization"]
     ou_arn = _organizations_arn(organization, f"ou/{destination_ou_id}")
+    account_arn = _organizations_arn(organization, f"account/{account_id}")
     ou_enabled_baseline_arns = enabled_baseline_arns_for_vending(
-        ct_facade, ou_arn, destination_ou_id
+        ct_facade, orgs_agent, ou_arn, destination_ou_id
     )
+    if not ou_enabled_baseline_arns and not new_account:
+        check_existing_account_for_controls_only_ou(
+            ct_facade, account_arn, destination_ou_id, execution_role_available
+        )
     return {
-        "account_arn": _organizations_arn(organization, f"account/{account_id}"),
+        "account_arn": account_arn,
         "ou_arn": ou_arn,
         "ou_enabled_baseline_arns": ou_enabled_baseline_arns,
+        "controls_only": not ou_enabled_baseline_arns,
     }
 
 
@@ -139,8 +278,10 @@ def resolve_managed_ou(
     orgs_agent: OrganizationsAgent, ct_facade: ControlTowerFacade, managed_ou_name: str
 ) -> str:
     """Return the id of the request's managed OU, after checking that it
-    exists and that AFT can vend into it (see
-    :func:`enabled_baseline_arns_for_vending`)."""
+    exists, that AFT can vend a new account into it (see
+    :func:`enabled_baseline_arns_for_vending`), and that its
+    AWSControlTowerBaseline version is compatible with the landing zone
+    version (see :func:`check_ou_baseline_version`)."""
     ou_ids = orgs_agent.get_ou_ids_from_ou_names([managed_ou_name])
     if not ou_ids:
         raise InvalidAccountRequestError(
@@ -148,7 +289,15 @@ def resolve_managed_ou(
         )
     organization = orgs_agent.orgs_client.describe_organization()["Organization"]
     ou_arn = _organizations_arn(organization, f"ou/{ou_ids[0]}")
-    enabled_baseline_arns_for_vending(ct_facade, ou_arn, f"'{managed_ou_name}'")
+    enabled_baseline_arns_for_vending(
+        ct_facade, orgs_agent, ou_arn, f"'{managed_ou_name}'"
+    )
+    check_ou_baseline_version(
+        ct_facade,
+        ou_arn,
+        f"'{managed_ou_name}'",
+        ct_facade.get_landing_zone_readiness().version,
+    )
     return ou_ids[0]
 
 
@@ -195,10 +344,11 @@ def start_create_account(
     """CreateAccount step: submit the async Organizations CreateAccount.
 
     The managed OU is checked first, so a request with an unknown or
-    unregistered OU fails before any account exists. If this execution
-    already submitted a CreateAccount for the account (a retried step), that
-    request is returned instead of submitting another one. An existing
-    account with the same email fails the request.
+    unregistered OU, or with an OU whose AWSControlTowerBaseline version isn't
+    compatible with the landing zone version, fails before any account
+    exists. If this execution already submitted a CreateAccount for the
+    account (a retried step), that request is returned instead of submitting
+    another one. An existing account with the same email fails the request.
 
     Returns ``{"request_id": "car-...", "resumed": bool}`` to be polled by
     :func:`poll_create_account_status`.
@@ -276,6 +426,9 @@ def move_account_to_managed_ou(
     account_id: str,
     managed_ou_name: str,
     starting_parent_id: Optional[str] = None,
+    now: Optional[datetime] = None,
+    new_account: bool = False,
+    execution_role_available: Optional[Callable[[str], bool]] = None,
 ) -> Dict[str, Any]:
     """Move the account from its current parent into its managed OU, and return
     the identifiers the baseline poll needs (see
@@ -287,10 +440,16 @@ def move_account_to_managed_ou(
     account's parent when the execution started (see
     :func:`starting_parent_from_state`). With it, a retried attempt that finds
     the move already done still reports ``moved``; without it, only the
-    current attempt counts.
+    current attempt counts. ``moved_at`` is the time of the move (ISO 8601,
+    UTC), set only when this attempt moved the account.
 
-    The destination OU must be registered with Control Tower; this is checked
-    before the account is moved.
+    The destination OU must be registered with Control Tower, and its
+    AWSControlTowerBaseline version must be compatible with the landing zone
+    version (see :func:`check_ou_baseline_version`); both are checked before
+    the account is moved. A controls-only OU is accepted for a new account
+    (``new_account``), or for an existing account without an enabled baseline
+    whose AWSControlTowerExecution role AFT can assume
+    (``execution_role_available``).
     """
     destination_ou_ids = orgs_agent.get_ou_ids_from_ou_names([managed_ou_name])
     if not destination_ou_ids:
@@ -299,7 +458,12 @@ def move_account_to_managed_ou(
         )
     destination_ou_id = destination_ou_ids[0]
     targets = resolve_enrollment_targets(
-        ct_facade, orgs_agent, account_id, destination_ou_id
+        ct_facade,
+        orgs_agent,
+        account_id,
+        destination_ou_id,
+        new_account=new_account,
+        execution_role_available=execution_role_available,
     )
     result: Dict[str, Any] = {
         "account_id": account_id,
@@ -328,12 +492,16 @@ def move_account_to_managed_ou(
             "the account request once the landing zone is ACTIVE with "
             "auto-enrollment on."
         )
+    check_ou_baseline_version(
+        ct_facade, targets["ou_arn"], f"'{managed_ou_name}'", readiness.version
+    )
     orgs_agent.move_account(
         account_id=account_id,
         source_parent_id=current_parent_id,
         destination_parent_id=destination_ou_id,
     )
     result["moved"] = True
+    result["moved_at"] = (now or datetime.now(timezone.utc)).isoformat()
     return result
 
 
@@ -374,6 +542,15 @@ FAILED_CONTROL_STATUS = "FAILED"
 # the Step Functions limit of 25,000 history events: each poll adds about 9.
 POLL_WAIT_INITIAL_SECONDS = 30
 POLL_WAIT_MAX_SECONDS = 5 * 60
+# How long a moved account may list no baseline from its OU while no baseline
+# operation is in progress. With auto-enrollment, Control Tower runs one move
+# account operation at a time on an OU, see "Limitations and quotas in AWS
+# Control Tower":
+# https://docs.aws.amazon.com/controltower/latest/userguide/limits.html
+# A queued move can wait several minutes for its retry, and a poll can start
+# up to POLL_WAIT_MAX_SECONDS late, so the timeout leaves room for both when
+# several accounts move into the same OU.
+ENROLLMENT_START_TIMEOUT_SECONDS = 45 * 60
 
 
 def get_controls_inherited_from_ou(
@@ -416,12 +593,27 @@ def _complete_since(previous: Optional[Mapping[str, Any]]) -> Optional[datetime]
     return _aware_time(previous.get("complete_since"))
 
 
+def _enrollment_wait_since(
+    previous: Optional[Mapping[str, Any]], targets: Mapping[str, Any], now: datetime
+) -> datetime:
+    """The start of the wait for Control Tower to start enrolling a moved account."""
+    wait_since = _aware_time((previous or {}).get("enrollment_wait_since"))
+    if wait_since is not None:
+        return wait_since
+    moved_at = _aware_time(targets.get("moved_at"))
+    if moved_at is not None and now - moved_at <= timedelta(
+        seconds=POLL_WAIT_MAX_SECONDS
+    ):
+        return moved_at
+    return now
+
+
 def _controls_wait_deadline(
     poll_window: Optional[Mapping[str, Any]],
 ) -> Optional[datetime]:
-    """GOVERNANCE_RESERVE_SECONDS before the execution's TimeoutSeconds, from
-    the execution start time and timeout the state machine writes to
-    ``poll_window``; None without them."""
+    """``poll_window.reserve_seconds`` (GOVERNANCE_RESERVE_SECONDS when absent)
+    before the execution's TimeoutSeconds, from the execution start time and
+    timeout the state machine writes to ``poll_window``; None without them."""
     if poll_window is None:
         return None
     start = _aware_time(poll_window.get("execution_start_time"))
@@ -433,7 +625,10 @@ def _controls_wait_deadline(
             "not end before the execution's TimeoutSeconds"
         )
         return None
-    return start + timedelta(seconds=timeout_seconds - GOVERNANCE_RESERVE_SECONDS)
+    reserve_seconds = poll_window.get("reserve_seconds")
+    if not isinstance(reserve_seconds, int):
+        reserve_seconds = GOVERNANCE_RESERVE_SECONDS
+    return start + timedelta(seconds=timeout_seconds - reserve_seconds)
 
 
 def _next_poll_wait_seconds(
@@ -456,6 +651,37 @@ def _next_poll_wait_seconds(
             remaining = math.ceil((deadline - now).total_seconds())
             wait = min(wait, max(remaining, POLL_WAIT_INITIAL_SECONDS))
     return wait
+
+
+def get_failed_baseline_operations(
+    ct_facade: ControlTowerFacade, status: AccountBaselineStatus
+) -> List[Dict[str, Optional[str]]]:
+    """Return the last Control Tower operation of each failed baseline in
+    ``status``. A baseline without one, or whose operation can't be read, is
+    left out."""
+    operations: List[Dict[str, Optional[str]]] = []
+    for baseline in status.baselines:
+        if not baseline.is_failed or not baseline.last_operation_identifier:
+            continue
+        try:
+            operation = ct_facade.get_baseline_operation(
+                baseline.last_operation_identifier
+            )
+        except (ClientError, BotoCoreError) as error:
+            logger.warning(
+                "Could not read Control Tower baseline operation "
+                f"{sanitize_input_for_logging(baseline.last_operation_identifier)}: "
+                f"{sanitize_input_for_logging(error)}"
+            )
+            continue
+        operations.append(
+            {
+                "operation_identifier": operation.get("operationIdentifier"),
+                "operation_type": operation.get("operationType"),
+                "status_message": operation.get("statusMessage"),
+            }
+        )
+    return operations
 
 
 def get_baseline_status(
@@ -493,8 +719,23 @@ def get_baseline_status(
     complete (a later move or a baseline reset), the wait also expires at
     that deadline unless the baseline has failed, so that governance
     validation reports the incomplete baseline before the execution times
-    out. Until a poll sees the baseline complete, only TimeoutSeconds bounds
-    the poll loop.
+    out. Until a poll sees the baseline complete, only TimeoutSeconds and
+    the enrollment start check below bound the poll loop.
+
+    ``enrollment_not_started`` (with ``is_failed``) is True when nothing is
+    enrolling the account: for an account the execution didn't move, as soon
+    as its baseline is incomplete and not UNDER_CHANGE; for a moved account
+    without a baseline from the OU, ENROLLMENT_START_TIMEOUT_SECONDS after
+    ``enrollment_wait_since``. ``enrollment_wait_since`` and
+    ``enrollment_wait_seconds`` are None unless that wait is running.
+
+    When a baseline has failed, ``failed_baseline_operations`` holds the
+    failed baselines' last Control Tower operations (see
+    :func:`get_failed_baseline_operations`) for the failure notification.
+
+    For a controls-only OU (``targets["controls_only"]``) there is no
+    baseline to wait for: the poll counts the baseline as complete from the
+    first poll and waits for the OU's controls only.
 
     The state machine moves on to governance validation when the baseline is
     complete and the controls have settled, or when the wait has expired,
@@ -503,23 +744,36 @@ def get_baseline_status(
     """
     ou_arn = targets["ou_arn"]
     account_arn = targets["account_arn"]
-    status = ct_facade.get_account_baseline_status(
-        account_arn, expected_parent_identifiers=targets["ou_enabled_baseline_arns"]
-    )
+    controls_only = bool(targets.get("controls_only"))
+    if controls_only:
+        status = AccountBaselineStatus()
+    else:
+        status = ct_facade.get_account_baseline_status(
+            account_arn,
+            expected_parent_identifiers=targets["ou_enabled_baseline_arns"],
+        )
+    baseline_complete = controls_only or status.is_complete
+    now = now or datetime.now(timezone.utc)
     result: Dict[str, Any] = {
         "enrolled": status.enrolled,
         "operation_status": status.operation_status,
         "inheritance_drift_status": status.inheritance_drift_status,
-        "is_complete": status.is_complete,
+        "is_complete": baseline_complete,
         "is_failed": status.is_failed,
+        "controls_only": controls_only,
         "controls_settled": False,
         "pending_control_count": None,
         "failed_controls": [],
+        "failed_baseline_operations": [],
         "complete_since": None,
         "controls_wait_seconds": 0,
         "controls_wait_expired": False,
-        "baseline_seen_complete": status.is_complete
+        "baseline_seen_complete": baseline_complete
         or bool(previous and previous.get("baseline_seen_complete")),
+        "enrollment_seen_started": bool(status.baselines)
+        or bool(previous and previous.get("enrollment_seen_started")),
+        "enrollment_wait_since": None,
+        "enrollment_wait_seconds": None,
     }
     # An account that was already in the destination OU gets no MoveAccount
     # event, so nothing starts its enrollment or remediates its inheritance
@@ -527,7 +781,7 @@ def get_baseline_status(
     # end at TimeoutSeconds.
     result["enrollment_not_started"] = (
         not targets.get("moved", True)
-        and not status.is_complete
+        and not baseline_complete
         and not status.is_failed
         and status.operation_status != "UNDER_CHANGE"
         and not result["baseline_seen_complete"]
@@ -542,10 +796,40 @@ def get_baseline_status(
         )
         return result
 
-    now = now or datetime.now(timezone.utc)
+    enrollment_deadline: Optional[datetime] = None
+    if (
+        targets.get("moved")
+        and not controls_only
+        and not result["enrollment_seen_started"]
+    ):
+        wait_since = (
+            now
+            if ct_facade.is_baseline_operation_in_progress()
+            else _enrollment_wait_since(previous, targets, now)
+        )
+        wait_seconds = int((now - wait_since).total_seconds())
+        result["enrollment_wait_since"] = wait_since.isoformat()
+        result["enrollment_wait_seconds"] = wait_seconds
+        if wait_seconds >= ENROLLMENT_START_TIMEOUT_SECONDS:
+            result["enrollment_not_started"] = True
+            result["is_failed"] = True
+            logger.error(
+                f"Account {sanitize_input_for_logging(account_id)} was moved into OU {sanitize_input_for_logging(destination_ou_id)}, but "
+                f"Control Tower hasn't started enrolling it after {wait_seconds}s "
+                "with no baseline operation in progress in the organization"
+            )
+            return result
+        enrollment_deadline = wait_since + timedelta(
+            seconds=ENROLLMENT_START_TIMEOUT_SECONDS
+        )
+
     deadline = _controls_wait_deadline(poll_window)
     past_deadline = deadline is not None and now >= deadline
-    if not status.is_complete:
+    if not baseline_complete:
+        if status.is_failed:
+            result["failed_baseline_operations"] = get_failed_baseline_operations(
+                ct_facade, status
+            )
         if result["baseline_seen_complete"] and past_deadline and not status.is_failed:
             result["controls_wait_expired"] = True
             logger.warning(
@@ -554,7 +838,10 @@ def get_baseline_status(
                 "deadline; governance validation reports it"
             )
         result["next_wait_seconds"] = _next_poll_wait_seconds(
-            previous, baseline_just_completed=False, now=now, deadlines=[deadline]
+            previous,
+            baseline_just_completed=False,
+            now=now,
+            deadlines=[deadline, enrollment_deadline],
         )
         return result
 
@@ -587,6 +874,7 @@ def get_baseline_status(
             deadlines=[deadline],
         ),
     )
+    since = "since the first poll" if controls_only else "after its baseline completed"
     if failed:
         logger.error(
             f"Control Tower failed to deploy {len(failed)} control(s) of OU "
@@ -595,19 +883,19 @@ def get_baseline_status(
     elif not pending:
         logger.info(
             f"The {len(inherited)} control(s) of OU {sanitize_input_for_logging(destination_ou_id)} are on "
-            f"account {sanitize_input_for_logging(account_id)} {wait_seconds}s after its baseline completed"
+            f"account {sanitize_input_for_logging(account_id)} {wait_seconds}s {since}"
         )
     elif expired:
         logger.warning(
             f"{len(pending)} control(s) of OU {sanitize_input_for_logging(destination_ou_id)} are not on "
-            f"account {sanitize_input_for_logging(account_id)} {wait_seconds}s after its baseline completed; "
+            f"account {sanitize_input_for_logging(account_id)} {wait_seconds}s {since}; "
             "the wait ends at the execution's deadline and governance "
             f"validation reports them: {sanitize_input_for_logging(pending)}"
         )
     else:
         logger.info(
             f"Waiting for {len(pending)} control(s) of OU {sanitize_input_for_logging(destination_ou_id)} on "
-            f"account {sanitize_input_for_logging(account_id)}, {wait_seconds}s after its baseline completed"
+            f"account {sanitize_input_for_logging(account_id)}, {wait_seconds}s {since}"
         )
     return result
 

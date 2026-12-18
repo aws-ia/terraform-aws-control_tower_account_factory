@@ -28,6 +28,12 @@ resource "aws_codebuild_project" "aft_global_customizations_terraform" {
       value = data.aws_partition.current.partition
       type  = "PLAINTEXT"
     }
+
+    environment_variable {
+      name  = "TF_LOCKFILE_ENFORCEMENT"
+      value = tostring(var.terraform_lockfile_enforcement)
+      type  = "PLAINTEXT"
+    }
   }
 
   logs_config {
@@ -99,6 +105,12 @@ resource "aws_codebuild_project" "aft_account_customizations_terraform" {
     environment_variable {
       name  = "AWS_PARTITION"
       value = data.aws_partition.current.partition
+      type  = "PLAINTEXT"
+    }
+
+    environment_variable {
+      name  = "TF_LOCKFILE_ENFORCEMENT"
+      value = tostring(var.terraform_lockfile_enforcement)
       type  = "PLAINTEXT"
     }
   }
@@ -219,8 +231,44 @@ resource "aws_codebuild_project" "aft_create_pipeline" {
     }
 
     environment_variable {
+      name  = "SSM_TF_CHECKSUM_ALGORITHM"
+      value = var.aft_tf_checksum_algorithm_ssm_path
+      type  = "PLAINTEXT"
+    }
+
+    environment_variable {
+      name  = "SSM_TF_CHECKSUM"
+      value = var.aft_tf_checksum_ssm_path
+      type  = "PLAINTEXT"
+    }
+
+    environment_variable {
       name  = "AWS_PARTITION"
       value = data.aws_partition.current.partition
+      type  = "PLAINTEXT"
+    }
+
+    environment_variable {
+      name  = "TF_LOCK_FILE_S3_BUCKET"
+      value = aws_s3_bucket.aft_codepipeline_customizations_bucket.id
+      type  = "PLAINTEXT"
+    }
+
+    environment_variable {
+      name  = "TF_LOCK_FILE_S3_KEY"
+      value = var.terraform_create_pipeline_lock_file == "" ? "none" : aws_s3_object.aft_create_pipeline_lock_file[0].key
+      type  = "PLAINTEXT"
+    }
+
+    environment_variable {
+      name  = "TF_LOCK_FILE_S3_VERSION_ID"
+      value = var.terraform_create_pipeline_lock_file == "" ? "none" : terraform_data.aft_create_pipeline_lock_file_version[0].output
+      type  = "PLAINTEXT"
+    }
+
+    environment_variable {
+      name  = "TF_LOCK_FILE_SHA256"
+      value = var.terraform_create_pipeline_lock_file == "" ? "none" : sha256(var.terraform_create_pipeline_lock_file)
       type  = "PLAINTEXT"
     }
   }

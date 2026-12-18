@@ -20,6 +20,7 @@ resource "aws_iam_role_policy" "codebuild" {
     "layer_name"                                = var.lambda_layer_name
     "s3_bucket_name"                            = var.s3_bucket_name
     "data_aws_kms_alias_aft_key_target_key_arn" = var.aft_kms_key_arn
+    "aft_framework_repo_codecommit_arn"         = var.aft_framework_repo_codecommit_arn
   })
 }
 
@@ -32,6 +33,12 @@ resource "aws_iam_role_policy" "codebuild_trigger_policy" {
     "codebuild_project_name"               = aws_codebuild_project.codebuild.name
     "codebuild_trigger_function_name"      = local.codebuild_trigger_function_name
   })
+}
+
+# The layer build invocation waits for this. The trigger Lambda calls codebuild:StartBuild once, which this policy allows.
+resource "time_sleep" "wait_for_codebuild_trigger_policy_propagation" {
+  depends_on      = [aws_iam_role_policy.codebuild_trigger_policy]
+  create_duration = "60s"
 }
 
 resource "aws_iam_role_policy_attachment" "codebuild_trigger_VPC_access" {

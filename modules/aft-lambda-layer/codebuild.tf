@@ -8,7 +8,9 @@ resource "aws_cloudwatch_log_group" "codebuild_loggroup" {
   kms_key_id        = var.cloudwatch_log_group_enable_cmk_encryption ? var.aft_kms_key_arn : null
 }
 
+# With a VPC, CreateProject checks that the role policy allows the EC2 describe calls.
 resource "aws_codebuild_project" "codebuild" {
+  depends_on     = [aws_iam_role_policy.codebuild]
   name           = local.common_name
   description    = "Codebuild project to create lambda layer ${var.lambda_layer_name}"
   build_timeout  = "10"

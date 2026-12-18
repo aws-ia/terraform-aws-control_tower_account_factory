@@ -6,6 +6,12 @@ locals {
   orgs_endpoint_supported = data.aws_region.aft-management.region == "us-east-1" ? true : false
   service_catalog_backend = var.account_vending_method == "service_catalog"
 
+  # Time kept free before TimeoutSeconds when the create path's baseline poll
+  # stops waiting for controls: governance validation and the lifecycle event,
+  # plus 30 minutes for the VPC stacks when configured. 300 matches
+  # GOVERNANCE_RESERVE_SECONDS in aft_common/organizations_provisioning.py.
+  create_path_reserve_seconds = 300 + (var.aft_vended_account_network_enabled ? 1800 : 0)
+
   # Lambda functions backing the organizations account-provisioning Step Function.
   # Only created for the Organizations vending method (count gated on
   # service_catalog_backend).
@@ -18,6 +24,7 @@ locals {
     notify_failure      = "aft-organizations-notify-failure"
     publish_event       = "aft-organizations-publish-event"
     validate_governance = "aft-organizations-validate-governance"
+    configure_network   = "aft-organizations-configure-network"
     delete_default_vpcs = "aft-organizations-delete-default-vpcs"
   }
 

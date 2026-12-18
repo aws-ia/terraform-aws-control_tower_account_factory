@@ -108,7 +108,9 @@ def lambda_handler(event: Dict[str, Any], context: LambdaContext) -> Dict[str, A
             return {"compliant": True, "gaps": [], "mode": None, "skipped": True}
 
         move = event.get("move", {})
-        missing = [key for key in MOVE_KEYS if not move.get(key)]
+        missing = [
+            key for key in MOVE_KEYS if move.get(key) is None or move.get(key) == ""
+        ]
         if missing:
             raise ValueError(f"event['move'] is missing {missing}")
 

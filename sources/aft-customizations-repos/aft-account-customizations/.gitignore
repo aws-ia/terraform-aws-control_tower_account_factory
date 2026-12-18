@@ -184,7 +184,6 @@ dmypy.json
 cython_debug/
 
 ### Terraform ###
-.terraform.lock.hcl
 backend.tf
 
 # Local .terraform directories

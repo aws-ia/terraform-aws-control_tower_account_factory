@@ -42,11 +42,16 @@ resource "aws_iam_role_policy" "aft_codebuild_customizations_policy" {
     data_aws_caller_identity_current_account_id              = data.aws_caller_identity.current.account_id
     data_aws_kms_alias_aft_key_target_key_arn                = var.aft_kms_key_arn
     data_aws_dynamo_account_metadata_table                   = var.request_metadata_table_name
+    aft_framework_repo_codecommit_arn                        = var.aft_framework_repo_codecommit_arn
   })
 }
 
+# The CodeBuild projects wait for this. With a VPC, CreateProject checks that the role policy allows the EC2 describe calls.
 resource "time_sleep" "wait_for_iam_eventual_consistency" {
-  depends_on      = [aws_iam_role.aft_codebuild_customizations_role]
+  depends_on = [
+    aws_iam_role.aft_codebuild_customizations_role,
+    aws_iam_role_policy.aft_codebuild_customizations_policy,
+  ]
   create_duration = "60s"
 }
 

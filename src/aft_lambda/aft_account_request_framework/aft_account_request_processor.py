@@ -60,7 +60,7 @@ def lambda_handler(event: Dict[str, Any], context: LambdaContext) -> None:
         if use_organizations:
             # No Service Catalog: skip the portfolio association. Vend only
             # while the landing zone is ACTIVE with auto-enrollment on. The
-            # check runs only when a request is waiting, and before it is
+            # checks run only when a request is waiting, and before it is
             # received: a received message goes to the DLQ when this run
             # fails. The SQS message stays queued until the landing zone is
             # ready.
@@ -84,6 +84,9 @@ def lambda_handler(event: Dict[str, Any], context: LambdaContext) -> None:
                     f"{readiness.reason}; the organizations vending method needs "
                     "an ACTIVE landing zone with auto-enrollment on"
                 )
+            ic_policy = ct_facade.get_identity_center_admin_policy_status()
+            if not ic_policy.is_satisfied:
+                raise RuntimeError(ic_policy.reason)
         else:
             try:
                 account_request.associate_aft_service_role_with_account_factory()

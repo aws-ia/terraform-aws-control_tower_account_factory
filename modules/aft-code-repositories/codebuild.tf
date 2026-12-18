@@ -31,6 +31,12 @@ resource "aws_codebuild_project" "account_request" {
       value = data.aws_partition.current.partition
       type  = "PLAINTEXT"
     }
+
+    environment_variable {
+      name  = "TF_LOCKFILE_ENFORCEMENT"
+      value = tostring(var.terraform_lockfile_enforcement)
+      type  = "PLAINTEXT"
+    }
   }
 
   logs_config {
@@ -85,6 +91,12 @@ resource "aws_codebuild_project" "account_provisioning_customizations_pipeline" 
     environment_variable {
       name  = "AWS_PARTITION"
       value = data.aws_partition.current.partition
+      type  = "PLAINTEXT"
+    }
+
+    environment_variable {
+      name  = "TF_LOCKFILE_ENFORCEMENT"
+      value = tostring(var.terraform_lockfile_enforcement)
       type  = "PLAINTEXT"
     }
   }

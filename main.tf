@@ -48,6 +48,7 @@ module "aft_account_request_framework" {
   aft_account_provisioning_framework_sfn_name     = local.aft_account_provisioning_framework_sfn_name
   aft_organizations_account_provisioning_sfn_name = local.aft_organizations_account_provisioning_sfn_name
   aft_organizations_provisioning_timeout_seconds  = var.aft_organizations_provisioning_timeout_seconds
+  aft_vended_account_network_enabled              = var.aft_vended_account_network != null
   aft_common_layer_arn                            = module.aft_lambda_layer.layer_version_arn
   cloudwatch_log_group_retention                  = var.cloudwatch_log_group_retention
   cloudwatch_log_group_enable_cmk_encryption      = var.cloudwatch_log_group_enable_cmk_encryption
@@ -96,6 +97,7 @@ module "aft_code_repositories" {
   security_group_ids                              = module.aft_account_request_framework.aft_vpc_default_sg
   subnet_ids                                      = module.aft_account_request_framework.aft_vpc_private_subnets
   aft_kms_key_arn                                 = module.aft_account_request_framework.aft_kms_key_arn
+  aft_framework_repo_codecommit_arn               = local.aft_framework_repo_codecommit_arn
   account_request_repo_branch                     = var.account_request_repo_branch
   account_request_repo_name                       = var.account_request_repo_name
   account_customizations_repo_name                = var.account_customizations_repo_name
@@ -113,6 +115,7 @@ module "aft_code_repositories" {
   global_codebuild_timeout                        = var.global_codebuild_timeout
   aft_enable_vpc                                  = module.aft_account_request_framework.vpc_deployment
   codebuild_compute_type                          = var.aft_codebuild_compute_type
+  terraform_lockfile_enforcement                  = var.terraform_lockfile_enforcement
 }
 
 module "aft_customizations" {
@@ -127,8 +130,13 @@ module "aft_customizations" {
   aft_tf_kms_key_id_ssm_path                        = local.ssm_paths.aft_tf_kms_key_id_ssm_path
   aft_tf_s3_bucket_ssm_path                         = local.ssm_paths.aft_tf_s3_bucket_ssm_path
   aft_tf_version_ssm_path                           = local.ssm_paths.aft_tf_version_ssm_path
+  aft_tf_checksum_algorithm_ssm_path                = local.ssm_paths.aft_tf_checksum_algorithm_ssm_path
+  aft_tf_checksum_ssm_path                          = local.ssm_paths.aft_tf_checksum_ssm_path
+  terraform_lockfile_enforcement                    = var.terraform_lockfile_enforcement
+  terraform_create_pipeline_lock_file               = var.terraform_create_pipeline_lock_file
   aft_kms_key_id                                    = module.aft_account_request_framework.aft_kms_key_id
   aft_kms_key_arn                                   = module.aft_account_request_framework.aft_kms_key_arn
+  aft_framework_repo_codecommit_arn                 = local.aft_framework_repo_codecommit_arn
   aft_common_layer_arn                              = module.aft_lambda_layer.layer_version_arn
   aft_sns_topic_arn                                 = module.aft_account_request_framework.sns_topic_arn
   aft_failure_sns_topic_arn                         = module.aft_account_request_framework.failure_sns_topic_arn
@@ -223,6 +231,7 @@ module "aft_lambda_layer" {
   aft_framework_repo_git_ref                        = local.aft_framework_repo_git_ref
   aws_region                                        = var.ct_home_region
   aft_kms_key_arn                                   = module.aft_account_request_framework.aft_kms_key_arn
+  aft_framework_repo_codecommit_arn                 = local.aft_framework_repo_codecommit_arn
   aft_vpc_id                                        = module.aft_account_request_framework.aft_vpc_id
   aft_vpc_private_subnets                           = module.aft_account_request_framework.aft_vpc_private_subnets
   aft_vpc_default_sg                                = module.aft_account_request_framework.aft_vpc_default_sg
@@ -281,6 +290,8 @@ module "aft_ssm_parameters" {
   ct_primary_region                                           = var.ct_home_region
   tf_version                                                  = var.terraform_version
   tf_distribution                                             = var.terraform_distribution
+  terraform_checksum_algorithm                                = var.terraform_checksum_algorithm
+  terraform_checksum                                          = var.terraform_checksum
   terraform_api_endpoint                                      = var.terraform_api_endpoint
   account_request_repo_branch                                 = var.account_request_repo_branch
   account_request_repo_name                                   = var.account_request_repo_name
@@ -319,4 +330,5 @@ module "aft_ssm_parameters" {
   aft_feature_governance_validation                           = var.aft_feature_governance_validation
   governance_validation_mode                                  = var.governance_validation_mode
   aft_feature_delete_vended_account_default_vpcs_enabled      = var.aft_feature_delete_vended_account_default_vpcs_enabled
+  aft_vended_account_network                                  = var.aft_vended_account_network
 }

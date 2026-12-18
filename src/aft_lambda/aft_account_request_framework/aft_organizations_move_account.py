@@ -11,6 +11,7 @@ Also returns the ARNs the baseline poll reads, resolved once here.
 
 import inspect
 import logging
+from functools import partial
 from typing import TYPE_CHECKING, Any, Dict
 
 from aft_common.account_provisioning_framework import ProvisionRoles
@@ -19,6 +20,7 @@ from aft_common.control_tower import ControlTowerFacade
 from aft_common.logger import configure_aft_logger
 from aft_common.organizations import OrganizationsAgent
 from aft_common.organizations_provisioning import (
+    control_tower_execution_role_available,
     move_account_to_managed_ou,
     resolve_account_id_from_state,
     starting_parent_from_state,
@@ -55,6 +57,10 @@ def lambda_handler(event: Dict[str, Any], context: LambdaContext) -> Dict[str, A
             account_id=account_id,
             managed_ou_name=managed_ou_name,
             starting_parent_id=starting_parent_from_state(event),
+            new_account=event.get("operation") == "ADD",
+            execution_role_available=partial(
+                control_tower_execution_role_available, auth, ct_management_session
+            ),
         )
     except Exception as error:
         logger.exception(

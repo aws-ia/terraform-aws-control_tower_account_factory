@@ -28,6 +28,10 @@ locals {
   enable_cloudtrail_lambda_function_name           = "aft-enable-cloudtrail"
   audit_trigger_lambda_function_name               = "aft-customizations-audit-trigger"
   aft_tags                                         = merge(var.tags, { managed_by = "AFT" })
+  # Region and name of the framework repo when aft_framework_repo_url is a CodeCommit HTTPS URL, which the
+  # CodeBuild projects clone with the CodeCommit credential helper. Null for any other Git host.
+  aft_framework_codecommit_repo     = try(regex("^https://git-codecommit(?:-fips)?\\.(?P<region>[a-z0-9-]+)\\.[^/]+/v1/repos/(?P<name>[^/?#]+?)(?:\\.git)?/?$", var.aft_framework_repo_url), null)
+  aft_framework_repo_codecommit_arn = local.aft_framework_codecommit_repo == null ? "" : "arn:${data.aws_partition.current.partition}:codecommit:${local.aft_framework_codecommit_repo.region}:${var.aft_management_account_id}:${local.aft_framework_codecommit_repo.name}"
   ssm_paths = {
     aft_tf_aws_customizations_module_url_ssm_path     = "/aft/config/aft-pipeline-code-source/repo-url"
     aft_tf_aws_customizations_module_git_ref_ssm_path = "/aft/config/aft-pipeline-code-source/repo-git-ref"
@@ -36,6 +40,8 @@ locals {
     aft_tf_kms_key_id_ssm_path                        = "/aft/config/oss-backend/kms-key-id"
     aft_tf_ddb_table_ssm_path                         = "/aft/config/oss-backend/table-id"
     aft_tf_version_ssm_path                           = "/aft/config/terraform/version"
+    aft_tf_checksum_algorithm_ssm_path                = "/aft/config/terraform/checksum-algorithm"
+    aft_tf_checksum_ssm_path                          = "/aft/config/terraform/checksum"
   }
   # Regions with AWS Service Catalog, for the service_catalog home region check
   # in data.tf. Source: https://docs.aws.amazon.com/general/latest/gr/servicecatalog.html

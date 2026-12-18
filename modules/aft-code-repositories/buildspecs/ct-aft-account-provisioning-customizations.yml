@@ -11,6 +11,8 @@ phases:
       - AWS_MODULE_SOURCE=$(aws ssm get-parameter --name "/aft/config/aft-pipeline-code-source/repo-url" --query "Parameter.Value" --output text)
       - AWS_MODULE_GIT_REF=$(aws ssm get-parameter --name "/aft/config/aft-pipeline-code-source/repo-git-ref" --query "Parameter.Value" --output text)
       - TF_VERSION=$(aws ssm get-parameter --name "/aft/config/terraform/version" --query "Parameter.Value" --output text)
+      - TF_CHECKSUM_ALGORITHM=$(aws ssm get-parameter --name "/aft/config/terraform/checksum-algorithm" --query "Parameter.Value" --output text)
+      - TF_CHECKSUM=$(aws ssm get-parameter --name "/aft/config/terraform/checksum" --query "Parameter.Value" --output text)
       - TF_DISTRIBUTION=$(aws ssm get-parameter --name "/aft/config/terraform/distribution" --query "Parameter.Value" --output text)
       - CT_MGMT_REGION=$(aws ssm get-parameter --name "/aft/config/ct-management-region" --query "Parameter.Value" --output text)
       - AFT_MGMT_ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
@@ -38,7 +40,7 @@ phases:
       - python3 -m venv ./venv
       - source ./venv/bin/activate
       - pip install -U pip
-      - pip install jinja2-cli==0.7.0 Jinja2==3.0.1 MarkupSafe==2.0.1 boto3==1.18.56 requests==2.26.0
+      - pip install jinja2-cli==0.7.0 Jinja2==3.0.1 MarkupSafe==2.0.1 boto3==1.45.2 requests==2.26.0
       - |
         if [ $TF_DISTRIBUTION = "oss" ]; then
           TF_BACKEND_REGION=$(aws ssm get-parameter --name "/aft/config/oss-backend/primary-region" --query "Parameter.Value" --output text)
@@ -49,6 +51,9 @@ phases:
           cd /tmp
           echo "Installing Terraform"
           curl -o terraform_${TF_VERSION}_linux_amd64.zip https://releases.hashicorp.com/terraform/${TF_VERSION}/terraform_${TF_VERSION}_linux_amd64.zip
+          if [ "$TF_CHECKSUM_ALGORITHM" != "none" ]; then
+            echo "$TF_CHECKSUM  terraform_${TF_VERSION}_linux_amd64.zip" | "${TF_CHECKSUM_ALGORITHM}sum" -c - || { echo "ERROR: terraform_${TF_VERSION}_linux_amd64.zip does not match terraform_checksum (${TF_CHECKSUM_ALGORITHM}). Not installing Terraform."; exit 1; }
+          fi
           unzip -o terraform_${TF_VERSION}_linux_amd64.zip && mv terraform /usr/bin
           terraform -no-color --version
           cd $DEFAULT_PATH/terraform
@@ -68,7 +73,17 @@ phases:
           export AWS_ACCESS_KEY_ID=$(echo ${JSON} | jq --raw-output ".Credentials[\"AccessKeyId\"]")
           export AWS_SECRET_ACCESS_KEY=$(echo ${JSON} | jq --raw-output ".Credentials[\"SecretAccessKey\"]")
           export AWS_SESSION_TOKEN=$(echo ${JSON} | jq --raw-output ".Credentials[\"SessionToken\"]")
-          terraform init -no-color
+          TF_INIT_LOCKFILE_ARG=""
+          if [ "$TF_LOCKFILE_ENFORCEMENT" = "true" ]; then
+            [ -f .terraform.lock.hcl ] || { echo "ERROR: terraform_lockfile_enforcement is on but .terraform.lock.hcl is missing from $(pwd). Commit the dependency lock file for this directory."; exit 1; }
+            TF_INIT_LOCKFILE_ARG="-lockfile=readonly"
+          fi
+          terraform init -no-color $TF_INIT_LOCKFILE_ARG 2>&1 | tee /tmp/terraform-init.log
+          [ "${PIPESTATUS[0]}" = 0 ] || exit 1
+          if [ -n "$TF_INIT_LOCKFILE_ARG" ] && grep -q "Provider lock file not updated" /tmp/terraform-init.log; then
+            echo "ERROR: .terraform.lock.hcl in $(pwd) is missing provider checksums for this platform. Create it with terraform providers lock -platform=linux_amd64."
+            exit 1
+          fi
         else
           TF_BACKEND_REGION=$(aws ssm get-parameter --name "/aft/config/oss-backend/primary-region" --query "Parameter.Value" --output text)
           TF_ORG_NAME=$(aws ssm get-parameter --name "/aft/config/terraform/org-name" --query "Parameter.Value" --output text)
@@ -91,6 +106,10 @@ phases:
             echo "No Jinja2 templates found - skipping template processing"
           fi
           for f in *.tf; do echo "\n \n"; echo $f; cat $f; done
+          if [ "$TF_LOCKFILE_ENFORCEMENT" = "true" ] && [ ! -s .terraform.lock.hcl ]; then
+            echo "ERROR: terraform_lockfile_enforcement is on but .terraform.lock.hcl is missing from $(pwd). Commit the dependency lock file for this directory."
+            exit 1
+          fi
           cd $DEFAULT_PATH
           tar -czf temp_configuration_file.tar.gz -C terraform --exclude .git --exclude venv .
           python3 $DEFAULT_PATH/aws-aft-core-framework/sources/scripts/workspace_manager.py \

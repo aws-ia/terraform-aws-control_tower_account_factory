@@ -152,6 +152,7 @@ resource "aws_sfn_state_machine" "aft_organizations_account_provisioning" {
         Parameters = {
           "execution_start_time.$" = "$$.Execution.StartTime"
           timeout_seconds          = var.aft_organizations_provisioning_timeout_seconds
+          reserve_seconds          = local.create_path_reserve_seconds
         }
         ResultPath = "$.poll_window"
         Next       = "PollBaseline"
@@ -234,7 +235,7 @@ resource "aws_sfn_state_machine" "aft_organizations_account_provisioning" {
           ResultPath  = "$.error"
           Next        = "NotifyFailure"
         }]
-        Next = "CreateSucceeded"
+        Next = "ConfigureNetwork"
       }
       DeleteDefaultVpcs = {
         Comment    = "Delete the new account's default VPCs in the governed Regions enabled for it; skipped unless enabled in config."
@@ -295,6 +296,43 @@ resource "aws_sfn_state_machine" "aft_organizations_account_provisioning" {
           Next        = "StartBaselinePoll"
         }]
         Next = "StartBaselinePoll"
+      }
+      ConfigureNetwork = {
+        Comment    = "Create the new account's VPC in each Region; skipped unless configured."
+        Type       = "Task"
+        Resource   = aws_lambda_function.aft_organizations_account_provisioning["configure_network"].arn
+        ResultPath = "$.network"
+        Retry = [{
+          ErrorEquals = ["NetworkConfigurationError"]
+          MaxAttempts = 0
+          }, {
+          ErrorEquals     = ["States.ALL"]
+          IntervalSeconds = 5
+          MaxAttempts     = 3
+          BackoffRate     = 2.0
+        }]
+        Catch = [{
+          ErrorEquals = ["States.ALL"]
+          ResultPath  = "$.error"
+          Next        = "NotifyFailure"
+        }]
+        Next = "NetworkPending"
+      }
+      NetworkPending = {
+        Type = "Choice"
+        Choices = [
+          {
+            Variable      = "$.network.pending"
+            BooleanEquals = true
+            Next          = "WaitNetwork"
+          }
+        ]
+        Default = "CreateSucceeded"
+      }
+      WaitNetwork = {
+        Type    = "Wait"
+        Seconds = 30
+        Next    = "ConfigureNetwork"
       }
       CreateSucceeded = {
         Comment    = "Publish the CreateManagedAccount lifecycle event."

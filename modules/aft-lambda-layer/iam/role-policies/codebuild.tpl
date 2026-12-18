@@ -22,6 +22,15 @@
         "events:DisableRule"
       ]
     },
+%{ if aft_framework_repo_codecommit_arn != "" }
+    {
+      "Effect": "Allow",
+      "Action": [
+        "codecommit:GitPull"
+      ],
+      "Resource": "${aft_framework_repo_codecommit_arn}"
+    },
+%{ endif }
     {
       "Action": [
         "codebuild:StartBuild",

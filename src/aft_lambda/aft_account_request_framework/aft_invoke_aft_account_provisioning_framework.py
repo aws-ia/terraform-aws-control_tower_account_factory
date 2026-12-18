@@ -19,6 +19,7 @@ from aft_common.aft_utils import (
 )
 from aft_common.auth import AuthClient
 from aft_common.constants import (
+    ORGANIZATIONS_LIFECYCLE_EVENT_SOURCE,
     SSM_PARAM_AFT_CUSTOMIZATION_TRIGGERS,
     SSM_PARAM_AFT_DDB_META_TABLE,
     SSM_PARAM_AFT_DDB_REQ_TABLE,
@@ -116,11 +117,32 @@ def detect_customization_triggers(
         return []
 
 
+def _is_untrusted_organizations_event(
+    event: Dict[str, Any], aft_management_account_id: str
+) -> bool:
+    return (
+        event.get("source") == ORGANIZATIONS_LIFECYCLE_EVENT_SOURCE
+        and event.get("account") != aft_management_account_id
+    )
+
+
 def lambda_handler(event: Dict[str, Any], context: LambdaContext) -> None:
     auth = AuthClient()
 
     try:
         aft_management_session = auth.get_aft_management_session()
+
+        if _is_untrusted_organizations_event(event, auth.aft_management_account_id):
+            source = sanitize_input_for_logging(event.get("source"))
+            account = sanitize_input_for_logging(event.get("account"))
+            logger.warning(
+                f"Rejecting event with source {source} from account {account}: "
+                "only the AFT management account publishes this source"
+            )
+            raise RuntimeError(
+                f"Invoked with {source} event from unexpected account {account}"
+            )
+
         ct_management_session = auth.get_ct_management_session(
             role_name=ProvisionRoles.SERVICE_ROLE_NAME
         )

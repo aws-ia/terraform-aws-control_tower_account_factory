@@ -74,6 +74,15 @@
         "arn:${data_aws_partition_current_partition}:ssm:${data_aws_region_current_name}:${data_aws_caller_identity_current_account_id}:parameter/aft/*"
       ]
     },
+%{ if aft_framework_repo_codecommit_arn != "" }
+    {
+      "Effect": "Allow",
+      "Action": [
+        "codecommit:GitPull"
+      ],
+      "Resource": "${aft_framework_repo_codecommit_arn}"
+    },
+%{ endif }
     {
       "Effect": "Allow",
       "Action": [

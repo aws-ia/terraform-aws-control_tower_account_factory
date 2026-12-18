@@ -355,6 +355,44 @@ variable "terraform_distribution" {
   }
 }
 
+variable "terraform_checksum_algorithm" {
+  description = "Hash algorithm used to verify the Terraform CLI zip that AFT CodeBuild projects download - valid values are sha256 or sha512. Set together with terraform_checksum; leave both empty to skip the check"
+  type        = string
+  default     = ""
+  validation {
+    condition     = contains(["", "sha256", "sha512"], var.terraform_checksum_algorithm)
+    error_message = "Valid values for var: terraform_checksum_algorithm are (sha256, sha512), or empty."
+  }
+}
+
+variable "terraform_checksum" {
+  description = "Expected hex digest of `terraform_<terraform_version>_linux_amd64.zip` for terraform_checksum_algorithm. For sha256, use the value from HashiCorp's `terraform_<terraform_version>_SHA256SUMS` file. Set together with terraform_checksum_algorithm"
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.terraform_checksum == "" || can(regex("^([0-9a-f]{64}|[0-9a-f]{128})$", var.terraform_checksum))
+    error_message = "Variable var: terraform_checksum must be a lowercase hex SHA-256 (64 characters) or SHA-512 (128 characters) digest, or empty."
+  }
+}
+
+variable "terraform_lockfile_enforcement" {
+  description = "Fail the account request, account provisioning customizations, global customizations and account customizations builds when a Terraform directory (`terraform`, or `<customization>/terraform` in account customizations) has no committed `.terraform.lock.hcl`, and run `terraform init -lockfile=readonly` (with tfc or tfe, AFT only checks that the file exists and uploads it). Repositories created from AFT templates before this input list `.terraform.lock.hcl` in `.gitignore`: remove that line and commit the lock files before turning this on. To create a lock file, copy `aft-providers.jinja` to a temporary `.tf` file, then run `terraform init -backend=false` and `terraform providers lock -platform=linux_amd64`, adding `-platform` for other platforms you use; without `linux_amd64` checksums the build fails. It guards against provider changes from the registry, not against commits to these repositories or principals that can start or update the AFT CodeBuild projects. aft-create-pipeline is covered by terraform_create_pipeline_lock_file"
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "terraform_create_pipeline_lock_file" {
+  description = "Content of the `.terraform.lock.hcl` for the aft-create-pipeline CodeBuild project, for example `file(\"aft-create-pipeline.terraform.lock.hcl\")`; independent of terraform_lockfile_enforcement. When set, that project checks the stored file against its SHA-256 and runs `terraform init -lockfile=readonly`, with every terraform_distribution; when empty, it resolves providers from the registry. To create it, copy `aft-providers.jinja` to a temporary `.tf` file in `sources/aft-customizations-common/templates/customizations_pipeline` at the AFT version you deploy (aft_framework_repo_git_ref), then run `terraform init -backend=false` and `terraform providers lock -platform=linux_amd64` (always include `linux_amd64`). Regenerate it when an AFT upgrade changes that template's provider constraints. The stored S3 object gets AFT's tags, so tags can have at most 9 entries when this is set"
+  type        = string
+  default     = ""
+  nullable    = false
+  validation {
+    condition     = var.terraform_create_pipeline_lock_file == "" || can(regex("provider \"", var.terraform_create_pipeline_lock_file))
+    error_message = "terraform_create_pipeline_lock_file must be empty or the content of a .terraform.lock.hcl file."
+  }
+}
+
 variable "tf_backend_secondary_region" {
   default     = ""
   type        = string
@@ -615,5 +653,44 @@ variable "aft_feature_delete_vended_account_default_vpcs_enabled" {
   validation {
     condition     = contains([true, false], var.aft_feature_delete_vended_account_default_vpcs_enabled)
     error_message = "Valid values for var: aft_feature_delete_vended_account_default_vpcs_enabled are (true, false)."
+  }
+}
+
+variable "aft_vended_account_network" {
+  description = "Organizations vending method only. VPC that AFT creates in each account it creates, with the same options as the Control Tower Account Factory network settings, which AFT does not read. regions: Regions to create it in, all governed Regions when empty; each must be governed by the landing zone, which AFT checks before it creates the account. cidr: IPv4 VPC CIDR from /16 to /24 inside 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or 100.64.0.0/10, the same in every account and Region. availability_zones: 2 or 3 (AFT uses 2 in us-west-1 and eusc-de-east-1). private_subnets_per_az: 0 to 2. public_subnets: adds a public subnet per AZ with an internet gateway and NAT gateways. AFT creates the VPC as AWSControlTowerExecution, which the Control Tower control that disallows VPC internet access exempts, as it does for Account Factory; VPC block public access still applies. Only new accounts get the VPC; a failed VPC stack fails the account request. Null turns it off. Written to SSM /aft/config/vended-account-network."
+  type = object({
+    regions                = optional(list(string), [])
+    cidr                   = optional(string, "172.31.0.0/16")
+    availability_zones     = optional(number, 3)
+    private_subnets_per_az = optional(number, 1)
+    public_subnets         = optional(bool, false)
+  })
+  default = null
+  validation {
+    condition = var.aft_vended_account_network == null || try(
+      can(cidrnetmask(var.aft_vended_account_network.cidr)) &&
+      cidrhost(var.aft_vended_account_network.cidr, 0) == split("/", var.aft_vended_account_network.cidr)[0] &&
+      tonumber(split("/", var.aft_vended_account_network.cidr)[1]) >= 16 &&
+      tonumber(split("/", var.aft_vended_account_network.cidr)[1]) <= 24 &&
+      anytrue([
+        cidrhost("${split("/", var.aft_vended_account_network.cidr)[0]}/8", 0) == "10.0.0.0",
+        cidrhost("${split("/", var.aft_vended_account_network.cidr)[0]}/12", 0) == "172.16.0.0",
+        cidrhost("${split("/", var.aft_vended_account_network.cidr)[0]}/16", 0) == "192.168.0.0",
+        cidrhost("${split("/", var.aft_vended_account_network.cidr)[0]}/10", 0) == "100.64.0.0",
+      ]),
+    false)
+    error_message = "aft_vended_account_network.cidr must be an IPv4 network address from /16 to /24 inside 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or 100.64.0.0/10, for example 10.0.0.0/16."
+  }
+  validation {
+    condition     = var.aft_vended_account_network == null || try(contains([2, 3], var.aft_vended_account_network.availability_zones), false)
+    error_message = "aft_vended_account_network.availability_zones must be 2 or 3."
+  }
+  validation {
+    condition     = var.aft_vended_account_network == null || try(contains([0, 1, 2], var.aft_vended_account_network.private_subnets_per_az), false)
+    error_message = "aft_vended_account_network.private_subnets_per_az must be 0, 1 or 2."
+  }
+  validation {
+    condition     = var.aft_vended_account_network == null || try(var.aft_vended_account_network.public_subnets || var.aft_vended_account_network.private_subnets_per_az > 0, false)
+    error_message = "aft_vended_account_network needs public_subnets or at least one private subnet per AZ."
   }
 }

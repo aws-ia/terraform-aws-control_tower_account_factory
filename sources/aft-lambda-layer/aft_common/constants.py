@@ -85,6 +85,7 @@ SSM_PARAM_ACCOUNT_LOG_ARCHIVE_ACCOUNT_ID = "/aft/account/log-archive/account-id"
 SSM_PARAM_ACCOUNT_AFT_MANAGEMENT_ACCOUNT_ID = "/aft/account/aft-management/account-id"
 SSM_PARAM_ACCOUNT_AFT_VERSION = "/aft/config/aft/version"
 SSM_PARAM_ACCOUNT_TERRAFORM_VERSION = "/aft/config/terraform/version"
+SSM_PARAM_ACCOUNT_TERRAFORM_DISTRIBUTION = "/aft/config/terraform/distribution"
 SSM_PARAM_AFT_CODEPIPELINE_CUSTOMIZATIONS_BUCKET_ID = (
     "/aft/config/customizations/aft_codepipeline_customizations_bucket_id"
 )
@@ -112,3 +113,7 @@ SSM_PARAM_GOVERNANCE_VALIDATION_MODE = "/aft/config/governance-validation-mode"
 SSM_PARAM_FEATURE_VENDED_ACCOUNT_DEFAULT_VPCS_ENABLED = (
     "/aft/config/feature/delete-vended-account-default-vpcs-enabled"
 )
+
+# VPC of accounts created by the organizations vending method (see Terraform
+# var aft_vended_account_network). JSON, "null" when turned off.
+SSM_PARAM_VENDED_ACCOUNT_NETWORK = "/aft/config/vended-account-network"
